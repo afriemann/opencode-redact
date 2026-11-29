@@ -3,6 +3,7 @@
 // `overrides` is a test seam: the host only ever calls the entrypoint's
 // `setup(ctx)`, which never forwards a second argument.
 
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createSecretlintConfig, createCompositeLinter } from "./secretlint.js";
 import { loadPluginConfig, applyPluginOptions } from "./config.js";
@@ -12,6 +13,8 @@ import { createLogger, errorFields, SERVICE_NAME } from "./logger.js";
 import { createScanState, redactObjectStrings, redactValueInPlace } from "./structured.js";
 
 const SESSION_EVENTS = ["session.created", "session.compaction.ended", "session.deleted"];
+const MAX_LOGGED_ID_LENGTH = 64;
+const loggableID = (id) => (typeof id === "string" ? id.slice(0, MAX_LOGGED_ID_LENGTH) : undefined);
 
 export const PLUGIN_ID = SERVICE_NAME;
 
@@ -254,7 +257,8 @@ export async function setup(ctx, overrides = {}) {
   const buildLinter = overrides._createLinterOverride ?? createCompositeLinter;
 
   const log = createLogger();
-
+  const instanceID = randomBytes(4).toString("hex");
+  const instanceLog = (level, message, extra) => log(level, message, { instanceID, ...extra });
   // The plugin's own optional settings file never throws, and is kept apart
   // from the rule-bundle load below so a settings problem can never be
   // mistaken for the fail-loud rule-bundle failure.
@@ -271,9 +275,17 @@ export async function setup(ctx, overrides = {}) {
 
   const lint = buildLinter(config, { disableHighEntropy: pluginConfig.disableHighEntropy });
   const scanner = createScanner({ lint, configId: `disableHighEntropy=${pluginConfig.disableHighEntropy}`, log });
-  const disclosure = createDisclosure({ synthetic: (input) => ctx.session.synthetic(input), log });
+  const disclosure = createDisclosure({ synthetic: (input) => ctx.session.synthetic(input), log: instanceLog });
 
-  log("info", "initialised", { version: PACKAGE_VERSION, runtime: "v2", hostVersion: typeof ctx.app?.version === "string" ? ctx.app.version.slice(0, 64) : undefined });
+  log("info", "initialised", {
+    instanceID,
+    pid: process.pid,
+    directory: ctx.location?.directory,
+    workspaceID: ctx.location?.workspaceID,
+    version: PACKAGE_VERSION,
+    runtime: "v2",
+    hostVersion: typeof ctx.app?.version === "string" ? ctx.app.version.slice(0, 64) : undefined,
+  });
   log("info", "resolved options", {
     options: Object.fromEntries(Object.keys(sources).map((key) => [key, { value: pluginConfig[key], source: sources[key] }])),
   });
@@ -352,28 +364,34 @@ export async function setup(ctx, overrides = {}) {
         try {
           const sessionID = event?.data?.sessionID;
           if (event?.type === "session.created") {
-            if (!isLocalCreation(event)) continue;
+            const local = isLocalCreation(event);
+            instanceLog("info", "session event", { type: event.type, sessionID: loggableID(sessionID), local });
+            if (!local) continue;
             ownSessions.add(sessionID);
             disclosure.created(sessionID);
           } else if (event?.type === "session.compaction.ended") {
-            if (ownSessions.has(sessionID)) disclosure.compacted(sessionID);
+            const own = ownSessions.has(sessionID);
+            instanceLog("info", "session event", { type: event.type, sessionID: loggableID(sessionID), own });
+            if (own) disclosure.compacted(sessionID);
           } else if (event?.type === "session.deleted") {
+            instanceLog("info", "session event", { type: event.type, sessionID: loggableID(sessionID) });
             ownSessions.delete(sessionID);
             disclosure.forget(sessionID);
             scanner.forget(sessionID);
           }
         } catch (err) {
-          log("warn", "session event handling failed", errorFields(err));
+          instanceLog("warn", "session event handling failed", errorFields(err));
         }
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        log("warn", "session event subscription ended", errorFields(err));
+        instanceLog("warn", "session event subscription ended", errorFields(err));
       }
     }
   })();
 
   return async () => {
+    instanceLog("info", "disposed");
     controller.abort();
     await Promise.allSettled(registrations.map((registration) => registration.dispose()));
     scanner.clear();

@@ -40,6 +40,7 @@ export function createDisclosure({ synthetic, log }) {
           delivery: "steer",
           resume: false,
         });
+        log("info", "disclosure row added", { sessionID, attempt });
         return;
       } catch (err) {
         log("warn", "could not add the redaction disclosure row", {
@@ -56,7 +57,15 @@ export function createDisclosure({ synthetic, log }) {
   return {
     /** On `session.created`: adds the row once per session. */
     created(sessionID) {
-      if (!validID(sessionID) || owners.has(sessionID)) return;
+      if (!validID(sessionID)) {
+        log("info", "disclosure skipped", { trigger: "created", reason: "invalid-session" });
+        return;
+      }
+      if (owners.has(sessionID)) {
+        log("info", "disclosure skipped", { trigger: "created", sessionID, reason: "already-announced" });
+        return;
+      }
+      log("info", "disclosure requested", { trigger: "created", sessionID });
       const owner = {};
       owners.set(sessionID, owner);
       void issue(sessionID, owner);
@@ -67,14 +76,18 @@ export function createDisclosure({ synthetic, log }) {
      * A fresh owner supersedes any earlier retry loop; a session that predates the plugin is announced here.
      */
     compacted(sessionID) {
-      if (!validID(sessionID)) return;
+      if (!validID(sessionID)) {
+        log("info", "disclosure skipped", { trigger: "compacted", reason: "invalid-session" });
+        return;
+      }
+      log("info", "disclosure requested", { trigger: "compacted", sessionID });
       const owner = {};
       owners.set(sessionID, owner);
       void issue(sessionID, owner);
     },
 
     forget(sessionID) {
-      owners.delete(sessionID);
+      if (owners.delete(sessionID)) log("info", "disclosure forgotten", { sessionID });
     },
   };
 }

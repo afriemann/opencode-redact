@@ -177,6 +177,48 @@ describe("redaction disclosure", () => {
   });
 });
 
+describe("lifecycle logging", () => {
+  it("logs startup, each session event, every disclosure decision and disposal under one instance ID, without row text", async () => {
+    const { lines } = await captureStderr(async () => {
+      const { ctx, emit, cleanup } = await loadV2();
+      emit(created("ses_a"));
+      emit(created("ses_a"));
+      emit(created("ses_b", { directory: OTHER_DIRECTORY }));
+      await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(1));
+      emit(compacted("ses_a"));
+      await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(2));
+      emit(deleted("ses_a"));
+      await settle();
+      await cleanup();
+    });
+    const entries = parseLog(lines);
+    const summary = entries
+      .filter((entry) => entry.extra?.instanceID)
+      .map((entry) => [entry.message, entry.extra.type ?? entry.extra.trigger ?? entry.extra.reason, entry.extra.sessionID, entry.extra.local ?? entry.extra.own]);
+    expect(new Set(entries.map((entry) => entry.extra?.instanceID).filter(Boolean)).size).toBe(1);
+    expect(entries.find((entry) => entry.message === "initialised").extra).toMatchObject({
+      directory: LOCAL_DIRECTORY,
+      runtime: "v2",
+      pid: process.pid,
+    });
+    expect(summary).toEqual(
+      expect.arrayContaining([
+        ["session event", "session.created", "ses_a", true],
+        ["disclosure requested", "created", "ses_a", undefined],
+        ["disclosure skipped", "created", "ses_a", undefined],
+        ["session event", "session.created", "ses_b", false],
+        ["disclosure row added", undefined, "ses_a", undefined],
+        ["session event", "session.compaction.ended", "ses_a", true],
+        ["disclosure requested", "compacted", "ses_a", undefined],
+        ["session event", "session.deleted", "ses_a", undefined],
+        ["disclosure forgotten", undefined, "ses_a", undefined],
+        ["disposed", undefined, undefined, undefined],
+      ]),
+    );
+    expect(lines.join("")).not.toContain(DISCLOSURE_TEXT);
+  });
+});
+
 describe("audit logging", () => {
   afterEach(() => {
     delete process.env.OPENCODE_REDACT_LOG_LEVEL;

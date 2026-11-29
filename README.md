@@ -267,7 +267,11 @@ Log lines are JSON on stderr: `{"service":"opencode-redact","level":...,
 "message":...,"extra":{...}}`. Variable data is only in `extra`, and an
 error is reported by class and code, never its message. Startup logs the
 plugin version and each resolved setting with its source (`default`,
-`user-config`, or `plugin-options`). Set `OPENCODE_REDACT_LOG_LEVEL` to
+`user-config`, or `plugin-options`). At `info` it also logs, per plugin instance (tagged with
+an `instanceID`), startup and disposal, every `session.created`,
+`session.compaction.ended` and `session.deleted` event it receives, and each
+disclosure row it requests, skips (with the reason) or adds, so a repeated
+"opencode-redact is active" row can be traced to its source. Set `OPENCODE_REDACT_LOG_LEVEL` to
 `debug`, `info` (default), `warn`, or `error`. At `debug`, each rewritten
 content item logs one audit entry with its channel and replacement count —
 never content, hashes, or rule text.
