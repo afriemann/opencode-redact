@@ -372,7 +372,7 @@ export async function setup(ctx, overrides = {}) {
           } else if (event?.type === "session.compaction.ended") {
             const own = ownSessions.has(sessionID);
             instanceLog("info", "session event", { type: event.type, sessionID: loggableID(sessionID), own });
-            if (own) disclosure.compacted(sessionID);
+            if (own) disclosure.compacted(sessionID, event.id);
           } else if (event?.type === "session.deleted") {
             instanceLog("info", "session event", { type: event.type, sessionID: loggableID(sessionID) });
             ownSessions.delete(sessionID);

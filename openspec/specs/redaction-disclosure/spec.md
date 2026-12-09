@@ -24,6 +24,10 @@ The system SHALL add exactly one visible session message, with a non-empty descr
 - **WHEN** a compaction ends in a session
 - **THEN** the row is added again once
 
+#### Scenario: A compaction event delivered twice adds the row once
+- **WHEN** the same compaction event (same event id) is delivered twice, to one plugin instance or to several in the process
+- **THEN** the row is added once; compaction events without an id are never deduplicated
+
 #### Scenario: A compaction supersedes a retry still running for the creation row
 - **WHEN** a compaction ends while the row for the same session is still being retried
 - **THEN** the earlier retry stops and the row is added once for the compaction

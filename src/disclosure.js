@@ -19,6 +19,19 @@ export const DISCLOSURE_TEXT = [
 
 const MAX_ATTEMPTS = 2;
 
+// The host may deliver one durable event to several plugin instances of this
+// process (one per location) or replay it, so a compaction is announced once
+// per event id process-wide.
+const MAX_SEEN_EVENTS = 1000;
+const seenCompactions = new Set();
+function firstDelivery(eventID) {
+  if (typeof eventID !== "string" || eventID.length === 0) return true;
+  if (seenCompactions.has(eventID)) return false;
+  seenCompactions.add(eventID);
+  if (seenCompactions.size > MAX_SEEN_EVENTS) seenCompactions.delete(seenCompactions.values().next().value);
+  return true;
+}
+
 /**
  * Each announced session maps to an owner token that is replaced, never
  * mutated, on `forget`, so a late `issue` for a forgotten session can detect
@@ -75,9 +88,13 @@ export function createDisclosure({ synthetic, log }) {
      * On `session.compaction.ended`: the summary may have dropped the row, so add it again.
      * A fresh owner supersedes any earlier retry loop; a session that predates the plugin is announced here.
      */
-    compacted(sessionID) {
+    compacted(sessionID, eventID) {
       if (!validID(sessionID)) {
         log("info", "disclosure skipped", { trigger: "compacted", reason: "invalid-session" });
+        return;
+      }
+      if (!firstDelivery(eventID)) {
+        log("info", "disclosure skipped", { trigger: "compacted", sessionID, reason: "duplicate-event" });
         return;
       }
       log("info", "disclosure requested", { trigger: "compacted", sessionID });

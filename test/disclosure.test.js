@@ -20,7 +20,7 @@ const created = (sessionID, location = { directory: LOCAL_DIRECTORY }) => ({
   type: "session.created",
   data: { sessionID, location },
 });
-const compacted = (sessionID) => ({ type: "session.compaction.ended", data: { sessionID } });
+const compacted = (sessionID, id) => ({ type: "session.compaction.ended", ...(id ? { id } : {}), data: { sessionID } });
 const deleted = (sessionID) => ({ type: "session.deleted", data: { sessionID } });
 const rowSessions = (ctx) => ctx.session.synthetic.mock.calls.map(([input]) => input.sessionID);
 
@@ -49,6 +49,44 @@ describe("redaction disclosure", () => {
     await settle();
     await settle();
     expect(ctx.session.synthetic).toHaveBeenCalledTimes(1);
+  });
+
+  it("A compaction event delivered twice adds the row once", async () => {
+    const { ctx, emit } = await loadV2();
+    emit(created("ses_dup"));
+    await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(1));
+    emit(compacted("ses_dup", "evt_dup"));
+    emit(compacted("ses_dup", "evt_dup"));
+    await settle();
+    await settle();
+    expect(ctx.session.synthetic).toHaveBeenCalledTimes(2);
+  });
+
+  it("A compaction event reaching two instances adds the row once", async () => {
+    const a = await loadV2();
+    const b = await loadV2();
+    for (const h of [a, b]) {
+      h.emit(created("ses_multi"));
+      await vi.waitFor(() => expect(h.ctx.session.synthetic).toHaveBeenCalledTimes(1));
+    }
+    a.emit(compacted("ses_multi", "evt_multi"));
+    b.emit(compacted("ses_multi", "evt_multi"));
+    await settle();
+    await settle();
+    const total = a.ctx.session.synthetic.mock.calls.length + b.ctx.session.synthetic.mock.calls.length;
+    expect(total).toBe(3);
+  });
+
+  it("Compactions with different or missing ids each add the row", async () => {
+    const { ctx, emit } = await loadV2();
+    emit(created("ses_ids"));
+    await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(1));
+    emit(compacted("ses_ids", "evt_one"));
+    await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(2));
+    emit(compacted("ses_ids", "evt_two"));
+    await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(3));
+    emit(compacted("ses_ids"));
+    await vi.waitFor(() => expect(ctx.session.synthetic).toHaveBeenCalledTimes(4));
   });
 
   it("A finished compaction adds the row again once", async () => {
