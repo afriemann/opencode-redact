@@ -8,6 +8,9 @@ import { readFileSync } from "node:fs";
 import { createSecretlintConfig, createCompositeLinter } from "./secretlint.js";
 import { loadPluginConfig, applyPluginOptions } from "./config.js";
 import { createScanner } from "./scanner.js";
+import { loadMemoKey } from "./memo-key.js";
+import { computeFingerprint } from "./memo-fingerprint.js";
+import { createMemoStore } from "./memo-store.js";
 import { createDisclosure } from "./disclosure.js";
 import { createLogger, errorFields, SERVICE_NAME } from "./logger.js";
 import { createScanState, redactObjectStrings, redactValueInPlace } from "./structured.js";
@@ -27,6 +30,24 @@ const PACKAGE_VERSION = (() => {
 })();
 
 const NO_CHANGE = Object.freeze({ count: 0, ruleIds: [] });
+
+/**
+ * The durable redaction memo over the host's plugin storage, or `undefined`
+ * (memory-only memo) when the host has no storage or the key, the fingerprint
+ * inputs or the key file are unavailable.
+ */
+function createPersistedMemo({ storage, config, disableHighEntropy, log }) {
+  if (!storage) return undefined;
+  try {
+    const memoKey = loadMemoKey({ log });
+    if (!memoKey) return undefined;
+    const fingerprint = computeFingerprint({ version: PACKAGE_VERSION, disableHighEntropy, config, keyId: memoKey.id });
+    return createMemoStore({ storage, key: memoKey.key, fingerprint, log });
+  } catch (err) {
+    log("warn", "redaction memo persistence unavailable", errorFields(err));
+    return undefined;
+  }
+}
 
 /** Redacts a string field of a plain object, returning a new object only when changed. */
 async function redactTextField(obj, key, { scan, honorNoRedact = false }) {
@@ -274,7 +295,14 @@ export async function setup(ctx, overrides = {}) {
   }
 
   const lint = buildLinter(config, { disableHighEntropy: pluginConfig.disableHighEntropy });
-  const scanner = createScanner({ lint, configId: `disableHighEntropy=${pluginConfig.disableHighEntropy}`, log });
+  const store = createPersistedMemo({
+    storage: ctx.storage,
+    config,
+    disableHighEntropy: pluginConfig.disableHighEntropy,
+    log,
+  });
+  void store?.sweep();
+  const scanner = createScanner({ lint, configId: `disableHighEntropy=${pluginConfig.disableHighEntropy}`, log, store });
   const disclosure = createDisclosure({ synthetic: (input) => ctx.session.synthetic(input), log: instanceLog });
 
   log("info", "initialised", {
@@ -378,6 +406,7 @@ export async function setup(ctx, overrides = {}) {
             ownSessions.delete(sessionID);
             disclosure.forget(sessionID);
             scanner.forget(sessionID);
+            void store?.removeSession(sessionID);
           }
         } catch (err) {
           instanceLog("warn", "session event handling failed", errorFields(err));

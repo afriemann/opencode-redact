@@ -6,9 +6,14 @@
 // `redactionCount: 0` exactly like a clean scan and must be retried. Keys are
 // SHA-256 digests (never the text), values hold redacted output only, so the
 // memo never retains a detected secret. Digests are never logged.
+//
+// With a `store` (src/memo-store.js) completed redactions also survive a
+// restart: memo keys become keyed digests, a session's persisted entries are
+// loaded once before its first scan, and each new redaction is written
+// behind the request.
 
 import { createHash } from "node:crypto";
-import { scanAndRedact, redactUserMessage } from "./redact.js";
+import { scanAndRedact, redactUserMessage, splitNoRedactSegments } from "./redact.js";
 
 const MAX_ENTRIES_PER_SESSION = 4096;
 const MAX_CHARS_PER_SESSION = 2_000_000;
@@ -19,7 +24,7 @@ function memoKey(text, honorNoRedact, configId) {
 }
 
 function newSession() {
-  return { entries: new Map(), chars: 0, inflight: new Map(), warnedIncomplete: false };
+  return { entries: new Map(), chars: 0, inflight: new Map(), warnedIncomplete: false, hydration: null };
 }
 
 /**
@@ -30,6 +35,7 @@ function newSession() {
  *   maxChars?: number,
  *   maxSessions?: number,
  *   log?: Function,
+ *   store?: ReturnType<typeof import("./memo-store.js").createMemoStore>,
  * }} params `configId` identifies the linter configuration, so a memo can
  *   never outlive a configuration change.
  */
@@ -40,6 +46,7 @@ export function createScanner({
   maxChars = MAX_CHARS_PER_SESSION,
   maxSessions = MAX_TRACKED_SESSIONS,
   log = () => {},
+  store,
 }) {
   const sessions = new Map();
 
@@ -55,6 +62,20 @@ export function createScanner({
       sessions.delete(sessions.keys().next().value);
     }
     return state;
+  }
+
+  /** A persisted exempt segment would put fenced raw text at rest, so such prompts stay memory-only. */
+  const persistable = (text, honorNoRedact) =>
+    !honorNoRedact || !splitNoRedactSegments(text).some((segment) => segment.exempt);
+
+  /** Loads a session's persisted entries once; a failure or deadline leaves the memo as it was. */
+  function hydrate(sessionID, state) {
+    state.hydration ??= store.hydrate(sessionID).then((loaded) => {
+      for (const [key, entry] of loaded) {
+        if (!state.entries.has(key)) remember(state, key, { text: entry.redacted, ...entry });
+      }
+    });
+    return state.hydration;
   }
 
   function remember(state, key, result) {
@@ -87,7 +108,9 @@ export function createScanner({
     }
 
     const state = sessionState(sessionID);
-    const key = memoKey(text, honorNoRedact, configId);
+    if (store) await hydrate(sessionID, state);
+    const digest = memoKey(text, honorNoRedact, configId);
+    const key = store ? store.keyed(digest) : digest;
 
     const hit = state.entries.get(key);
     if (hit) {
@@ -106,7 +129,10 @@ export function createScanner({
     state.inflight.set(key, running);
     try {
       const result = await running;
-      if (result.ok) remember(state, key, result);
+      if (result.ok) {
+        remember(state, key, result);
+        if (store && result.redactionCount > 0 && persistable(text, honorNoRedact)) store.put(sessionID, key, result);
+      }
       return result;
     } finally {
       state.inflight.delete(key);

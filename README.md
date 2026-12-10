@@ -276,6 +276,50 @@ disclosure row it requests, skips (with the reason, e.g. `duplicate-event`) or a
 content item logs one audit entry with its channel and replacement count —
 never content, hashes, or rule text.
 
+## Prompt-cache stability and data at rest
+
+Redaction output for a given input is memoised per session, so the request
+prefix stays byte-identical and the provider's prompt cache keeps hitting.
+Completed redactions are also persisted in opencode's plugin storage, so the
+memo survives a restart. Only text that was actually redacted is stored: the
+redacted text (never the detected secret), its redaction count and rule ids,
+under a keyed digest of the input. Clean results, scans that timed out or
+only partly completed, and user prompts containing a `noredact` fence are
+never stored.
+
+- **This is data at rest.** The redacted text of tool output and prompts can
+  still hold personal or confidential content that is not a secret. It sits
+  in opencode's database next to the session that already holds the
+  originals, and is removed when the session is deleted. Entries older than
+  30 days are dropped, and the store is capped at 20,000 entries and 20
+  million characters (oldest first), checked at startup and after every 1000
+  writes. A single redacted result over 2 million characters is not stored.
+- **Rule changes invalidate it.** Entries are namespaced by a fingerprint of
+  the plugin version, its detection code, the installed secretlint packages,
+  the resolved rule configuration, `disableHighEntropy` and the key. After an
+  upgrade or a settings change the old entries are never replayed (they are
+  dropped by the age and size limits above), so a fixed detection always
+  applies; expect one prompt-cache rebuild.
+- **The key file** `memo.key` holds 32 random bytes, mode `0600`, in
+  `$XDG_DATA_HOME/opencode/opencode-redact/` (`~/.local/share/opencode/opencode-redact/`
+  by default). Set `OPENCODE_REDACT_KEY_FILE` to an absolute path to use another
+  location. It is
+  deliberately not in the configuration directory, which is often versioned,
+  and is never logged. It protects the digests against someone who can read
+  the storage but not this file; anyone who can read both the key and the
+  opencode database can already read the session's originals. If the key
+  cannot be created or read, nothing is persisted and the plugin behaves as
+  a memory-only memo. A key file with group or other permissions is
+  tightened to `0600` when read.
+- **Moving to another machine.** Copy `memo.key` to the same path (or point
+  `OPENCODE_REDACT_KEY_FILE` at it) together with opencode's data
+  (`~/.local/share/opencode/`) and keep the same plugin version, installed
+  dependencies and settings; the persisted memo then keeps replaying. Without
+  the key the entries are unreachable and age out, costing one prompt-cache
+  rebuild.
+- **Rollback.** An older plugin version ignores the stored entries; a newer
+  one drops them by age or size.
+
 ## Rollback / disabling
 
 There is no way to turn off vendor-pattern detection — the plugin's hooks are

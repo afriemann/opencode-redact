@@ -13,7 +13,7 @@ export const LOCAL_DIRECTORY = "/work/local";
  * `(name, cb) => Promise<Registration>` shape. `event.subscribe` returns an
  * async iterable fed by `emit`, and ends when its signal aborts.
  */
-export function fakeV2Ctx({ options } = {}) {
+export function fakeV2Ctx({ options, storage } = {}) {
   const hooks = { "execute.after": null, prompt: null, context: null, generate: null, compaction: null, title: null };
   const disposals = Object.fromEntries(Object.keys(hooks).map((name) => [name, vi.fn().mockResolvedValue(undefined)]));
   const queue = [];
@@ -26,6 +26,7 @@ export function fakeV2Ctx({ options } = {}) {
     app: { name: "opencode", version: "2.0.0-test", channel: "test" },
     location: { directory: LOCAL_DIRECTORY, workspaceID: undefined },
     options,
+    storage,
     tool: {
       hook: vi.fn(async (name, cb) => {
         hooks[name] = cb;
