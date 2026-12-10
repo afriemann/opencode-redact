@@ -5,7 +5,7 @@
 // and is never logged.
 
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { errorFields } from "./logger.js";
@@ -24,12 +24,28 @@ export function resolveKeyPath(env = process.env, home = homedir()) {
   return join(dataHome, "opencode", "opencode-redact", "memo.key");
 }
 
-/** Reads an existing key file: a regular file of exactly the key size, tightened to owner-only. */
-function readKey(path) {
-  const info = statSync(path);
-  if (!info.isFile() || info.size !== KEY_BYTES) return null;
-  if (info.mode & GROUP_OTHER_BITS) chmodSync(path, KEY_FILE_MODE);
-  return readFileSync(path);
+/**
+ * Reads an existing key file, or returns `null` for one that is not safe to
+ * use: not a regular file, not exactly the key size, owned by another user or
+ * accessible to group or others. A file that may already have been read by
+ * someone else is rejected, never repaired. The file is opened without
+ * following a symbolic link (and without blocking on a pipe) and every check is made on the open descriptor, so
+ * the file cannot be swapped between the checks and the read. `uid` is
+ * `undefined` where the platform has no user ids; modes carry no meaning on
+ * Windows either.
+ */
+function readKey(path, uid) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size !== KEY_BYTES) return null;
+    if (process.platform !== "win32" && (info.mode & GROUP_OTHER_BITS) !== 0) return null;
+    if (uid !== undefined && info.uid !== uid) return null;
+    const key = Buffer.alloc(KEY_BYTES);
+    return readSync(fd, key, 0, KEY_BYTES, 0) === KEY_BYTES ? key : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -44,6 +60,7 @@ function createKey(path) {
   try {
     try {
       writeSync(fd, key);
+      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -64,18 +81,18 @@ function createKey(path) {
 /**
  * Reads the key file, creating it when absent (a concurrent instance's file
  * wins and is read instead). Returns `{ key, id }`, or `null` when the key
- * cannot be created or read, which disables persistence.
+ * cannot be created, read or trusted, which disables persistence.
  */
-export function loadMemoKey({ path = resolveKeyPath(), log = () => {} } = {}) {
+export function loadMemoKey({ path = resolveKeyPath(), uid = process.getuid?.(), log = () => {} } = {}) {
   try {
     if (!isAbsolute(path)) {
       log("warn", "redaction memo key path must be absolute; persistence disabled");
       return null;
     }
     mkdirSync(dirname(path), { recursive: true, mode: KEY_DIR_MODE });
-    const key = createKey(path) ?? readKey(path);
+    const key = createKey(path) ?? readKey(path, uid);
     if (!key) {
-      log("warn", "redaction memo key file is invalid; persistence disabled");
+      log("warn", "redaction memo key file is unsafe or invalid; persistence disabled");
       return null;
     }
     return { key, id: createHash("sha256").update(key).digest("hex").slice(0, KEY_ID_CHARS) };

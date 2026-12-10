@@ -131,6 +131,51 @@ export function spliceRedactions(text, mergedIntervals) {
   return parts.join("");
 }
 
+export const MAX_SPAN_RULE_IDS = 64;
+// Rule ids end up verbatim inside the model-facing placeholder, so a stored
+// one must look like a rule id: no whitespace, no `*`, no placeholder joiner.
+const RULE_ID_PATTERN = /^[\w.@/-]{1,128}$/;
+
+/** Shape of one persisted span `[start, end, ruleIds]`; whether it fits a text is `applySpans`' concern. */
+export function isValidSpan(span) {
+  return (
+    Array.isArray(span) &&
+    span.length === 3 &&
+    Number.isInteger(span[0]) &&
+    Number.isInteger(span[1]) &&
+    Array.isArray(span[2]) &&
+    span[2].length >= 1 &&
+    span[2].length <= MAX_SPAN_RULE_IDS &&
+    span[2].every((id) => typeof id === "string" && RULE_ID_PATTERN.test(id))
+  );
+}
+
+/**
+ * Applies persisted redaction spans (`[start, end, ruleIds]`, as returned in
+ * `spans` by the scan functions) to `text`. Returns `null` unless every span
+ * is a well-formed, in-bounds, ordered and disjoint range of this exact text,
+ * so a stored list that does not fit can never yield a partial redaction.
+ */
+export function applySpans(text, spans) {
+  if (typeof text !== "string" || !Array.isArray(spans)) {
+    return null;
+  }
+  let cursor = 0;
+  const intervals = [];
+  for (const span of spans) {
+    if (!isValidSpan(span)) {
+      return null;
+    }
+    const [start, end, ruleIds] = span;
+    if (start < cursor || end <= start || end > text.length) {
+      return null;
+    }
+    intervals.push({ start, end, ruleIds });
+    cursor = end;
+  }
+  return spliceRedactions(text, intervals);
+}
+
 // Opening fence line: 0-3 leading spaces, a run of 3+ backticks, then an
 // info string that (after trimming spaces/tabs) is checked to be exactly
 // "noredact" — see the token check below. See design.md D4.
@@ -284,9 +329,10 @@ export async function scanAndRedact(text, { lint }) {
   }
 
   const redacted = spliceRedactions(text, merged);
-  const ruleIds = [...new Set(merged.flatMap((interval) => [...interval.ruleIds].map(shortRuleId)))];
+  const spans = merged.map(({ start, end, ruleIds }) => [start, end, [...new Set([...ruleIds].map(shortRuleId))].sort()]);
+  const ruleIds = [...new Set(spans.flatMap((span) => span[2]))].sort();
 
-  return { text: redacted, redactionCount: merged.length, ruleIds, ok };
+  return { text: redacted, redactionCount: merged.length, ruleIds, spans, ok };
 }
 
 /**
@@ -296,7 +342,8 @@ export async function scanAndRedact(text, { lint }) {
  * through byte-identical. Results are concatenated in source order;
  * `redactionCount` is summed, `ruleIds` is the de-duplicated, sorted
  * union across all scanned segments, and `ok` is true only when every
- * scanned segment completed.
+ * scanned segment completed. A redacted result carries `spans` (offsets
+ * into the whole input) unless any segment is exempt.
  *
  * Deliberately does NOT apply a whole-text anchor-based prescreen itself
  * (design.md D2) — same reasoning as `scanAndRedact`: `lint` is expected
@@ -314,25 +361,36 @@ export async function redactUserMessage(text, { lint }) {
   let redactionCount = 0;
   let ok = true;
   const ruleIdSet = new Set();
+  const spans = [];
+  let offset = 0;
+  let hasExempt = false;
 
   for (const segment of segments) {
     if (segment.exempt) {
+      hasExempt = true;
       resultParts.push(segment.text);
-      continue;
+    } else {
+      const scanned = await scanAndRedact(segment.text, { lint });
+      resultParts.push(scanned.text);
+      redactionCount += scanned.redactionCount;
+      ok = ok && scanned.ok;
+      for (const ruleId of scanned.ruleIds) {
+        ruleIdSet.add(ruleId);
+      }
+      for (const [start, end, ruleIds] of scanned.spans ?? []) {
+        spans.push([start + offset, end + offset, ruleIds]);
+      }
     }
-    const scanned = await scanAndRedact(segment.text, { lint });
-    resultParts.push(scanned.text);
-    redactionCount += scanned.redactionCount;
-    ok = ok && scanned.ok;
-    for (const ruleId of scanned.ruleIds) {
-      ruleIdSet.add(ruleId);
-    }
+    offset += segment.text.length;
   }
 
+  // Exempt text passes through the output verbatim, so only a prompt without
+  // an exempt segment is fully described by its spans.
   return {
     text: resultParts.join(""),
     redactionCount,
     ruleIds: [...ruleIdSet].sort(),
+    ...(redactionCount > 0 && !hasExempt && { spans }),
     ok,
   };
 }

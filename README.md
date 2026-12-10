@@ -281,19 +281,26 @@ never content, hashes, or rule text.
 Redaction output for a given input is memoised per session, so the request
 prefix stays byte-identical and the provider's prompt cache keeps hitting.
 Completed redactions are also persisted in opencode's plugin storage, so the
-memo survives a restart. Only text that was actually redacted is stored: the
-redacted text (never the detected secret), its redaction count and rule ids,
-under a keyed digest of the input. Clean results, scans that timed out or
-only partly completed, and user prompts containing a `noredact` fence are
+memo survives a restart. An entry holds only the positions and rule ids of
+the redactions plus a timestamp, under a keyed digest of the input. It never
+holds the input, the redacted text or a detected secret; after a restart the
+positions are re-applied to the same text. A keyed tag over each entry makes
+one that was edited, moved or re-aged in storage unusable. Clean results, scans that timed out
+or only partly completed, and user prompts containing a `noredact` fence are
 never stored.
 
-- **This is data at rest.** The redacted text of tool output and prompts can
-  still hold personal or confidential content that is not a secret. It sits
-  in opencode's database next to the session that already holds the
-  originals, and is removed when the session is deleted. Entries older than
-  30 days are dropped, and the store is capped at 20,000 entries and 20
-  million characters (oldest first), checked at startup and after every 1000
-  writes. A single redacted result over 2 million characters is not stored.
+- **What remains at rest.** No document text is stored. Positions reveal
+  where in an input a redaction sits, roughly how long the secret was (the
+  range is widened to the surrounding token) and a lower bound on the input
+  length; the rule ids name the kind of secret; the session id is part of the
+  storage key; the timestamp shows when the input was first seen; and the
+  presence of a digest shows that an input was seen and redacted. Entries are removed when the session is deleted and
+  dropped after 30 days; an entry that is replayed more than a day after it
+  was written is rewritten, so an active session never expires. The store is
+  capped at 20,000 entries (oldest first), checked at startup and after every
+  1000 writes. A result with more than 1000 redactions, or a redaction merged from more than 64 rules, is not stored, and a
+  restart replays at most the 4096 newest entries of a session, loaded within
+  300 ms; whatever is not loaded in time is simply scanned again.
 - **Rule changes invalidate it.** Entries are namespaced by a fingerprint of
   the plugin version, its detection code, the installed secretlint packages,
   the resolved rule configuration, `disableHighEntropy` and the key. After an
@@ -307,10 +314,15 @@ never stored.
   deliberately not in the configuration directory, which is often versioned,
   and is never logged. It protects the digests against someone who can read
   the storage but not this file; anyone who can read both the key and the
-  opencode database can already read the session's originals. If the key
-  cannot be created or read, nothing is persisted and the plugin behaves as
-  a memory-only memo. A key file with group or other permissions is
-  tightened to `0600` when read.
+  opencode database can already read the session's originals. A key file
+  that is a symbolic link or a pipe, is owned by another user or is accessible to group
+  or others is rejected, not repaired: fix its owner and permissions
+  (`chown` yourself, `chmod 600`) or remove it to get a new key. File
+  ownership and modes are not checked on Windows, where the key file's
+  protection is whatever the directory's access control provides; and on a
+  file system that reports other owners or modes (some WSL mounts) the key is
+  rejected, so persistence stays off. The key file's directory is created owner-only but an existing directory is not checked: keep it out of shared locations. If the key cannot be created, read or trusted,
+  nothing is persisted and the plugin behaves as a memory-only memo.
 - **Moving to another machine.** Copy `memo.key` to the same path (or point
   `OPENCODE_REDACT_KEY_FILE` at it) together with opencode's data
   (`~/.local/share/opencode/`) and keep the same plugin version, installed

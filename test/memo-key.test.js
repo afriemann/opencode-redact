@@ -1,6 +1,7 @@
 // spec: openspec/specs/scan-performance/spec.md
-import { describe, it, expect } from "vitest";
-import { chmodSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { describe, it, expect, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadMemoKey } from "../src/memo-key.js";
@@ -20,10 +21,34 @@ describe("memo key file", () => {
     expect(statSync(path).size).toBe(32);
     expect(readdirSync(join(dir, "nested"))).toEqual(["memo.key"]);
     expect(loadMemoKey({ path }).id).toBe(created.id);
+  });
+
+  it("An unsafe key file is not used", () => {
+    const dir = tempDir();
+    const path = join(dir, "memo.key");
+    const { key } = loadMemoKey({ path });
+    const log = vi.fn();
 
     chmodSync(path, 0o644);
-    expect(loadMemoKey({ path }).id).toBe(created.id);
-    expect(statSync(path).mode & 0o077).toBe(0);
+    expect(loadMemoKey({ path, log })).toBeNull();
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+    expect(readFileSync(path).equals(key)).toBe(true);
+    chmodSync(path, 0o600);
+
+    expect(loadMemoKey({ path, uid: process.getuid() + 1, log })).toBeNull();
+
+    const link = join(dir, "link.key");
+    symlinkSync(path, link);
+    expect(loadMemoKey({ path: link, log })).toBeNull();
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+
+    const pipe = join(dir, "pipe.key");
+    execFileSync("mkfifo", [pipe]);
+    expect(loadMemoKey({ path: pipe, log })).toBeNull();
+
+    expect(log.mock.calls.every(([level]) => level === "warn")).toBe(true);
+    expect(log).toHaveBeenCalledTimes(4);
+    expect(loadMemoKey({ path }).key.equals(key)).toBe(true);
   });
 
   it("An unwritable key file disables persistence", () => {

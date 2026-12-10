@@ -10,7 +10,10 @@ import { createRequire } from "node:module";
 
 const DETECTION_SOURCES = ["redact.js", "entropy-rule.js", "prescreen.js", "slicing.js", "secretlint.js"];
 const FINGERPRINT_CHARS = 32;
-const SECRETLINT_PACKAGES = ["@secretlint/core", "@secretlint/config-loader", "@secretlint/secretlint-rule-preset-recommend"];
+const DIRECT_PACKAGES = ["@secretlint/core", "@secretlint/config-loader", "@secretlint/secretlint-rule-preset-recommend"];
+// Dependencies of the engine, resolved from the config loader, which depends on
+// all three: a strict package layout does not expose them to this plugin.
+const ENGINE_PACKAGES = ["@secretlint/profiler", "@secretlint/resolver", "@secretlint/types"];
 
 const sha256 = (...parts) => {
   const hash = createHash("sha256");
@@ -21,14 +24,16 @@ const sha256 = (...parts) => {
 const hashConfig = (config) => sha256(JSON.stringify(config, (_key, value) => (typeof value === "function" ? String(value) : value)));
 
 /**
- * Installed versions of the secretlint engine, loader and preset, resolved
- * from this plugin's own dependency tree: the patterns live in those
- * packages, not in the resolved configuration, and `^` ranges let them change
- * under a fixed plugin version.
+ * Installed versions of the secretlint engine, loader, preset and the engine
+ * packages they run on: the patterns live in those packages, not in the
+ * resolved configuration, and `^` ranges let them change under a fixed plugin
+ * version.
  */
 function dependencyVersions() {
   const own = createRequire(import.meta.url);
-  return SECRETLINT_PACKAGES.map((name) => `${name}@${own(`${name}/package.json`).version}`);
+  const engine = createRequire(own.resolve("@secretlint/config-loader/package.json"));
+  const versionOf = (load, name) => `${name}@${load(`${name}/package.json`).version}`;
+  return [...DIRECT_PACKAGES.map((name) => versionOf(own, name)), ...ENGINE_PACKAGES.map((name) => versionOf(engine, name))];
 }
 
 const hashDetectionSources = () =>

@@ -108,7 +108,7 @@ describe("persisted redaction memo wiring", () => {
 
   it("Expired and over-limit entries are swept", async () => {
     const storage = fakeStorage();
-    storage.data.set("memo/s1/stale-fingerprint/abc", { redacted: "x ***REDACTED:stub***", redactionCount: 1, ruleIds: ["stub"], at: Date.now() - 31 * DAY_MS });
+    storage.data.set("memo/s1/stale-fingerprint/abc", { spans: [[0, 1, ["stub"]]], at: Date.now() - 31 * DAY_MS, tag: "x" });
     const host = await start(storage);
     await submit(host);
     await host.cleanup();
