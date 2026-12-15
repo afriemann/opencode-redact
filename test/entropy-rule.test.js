@@ -102,6 +102,60 @@ describe("entropy exemption boundaries", () => {
   });
 });
 
+describe("AWS ARN exemption", () => {
+  // Alternating case and digits (no 4-character class run), 16 distinct characters:
+  // a short-password candidate drawn entirely from the ARN resource charset.
+  const arnShort = "aB3dE5gH7jK9mN1p";
+  const secret = Array.from({ length: 36 }, (_, i) => i.toString(36)).join("");
+
+  it("Preserves complete AWS ARNs regardless of resource entropy", () => {
+    for (const token of [secret, arnShort]) {
+      for (const arn of [
+        `arn:aws:iam::123456789012:role/${token}`,
+        `arn:aws:secretsmanager:eu-west-1:123456789012:secret:${token}`,
+        `arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/${token}`,
+        `arn:aws:s3:::${token}/${token}`,
+      ]) {
+        for (const [open, close] of [["", ""], ["`", "`"], ['"', '"'], ["'", "'"], ["(", ")"], ["[", "]"], ["{", "}"], ["<", ">"]]) {
+          const text = `${open}${arn}${close}`;
+          expect(findHighEntropyFindings(text), text).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it("Detects secrets adjacent to AWS ARNs", () => {
+    for (const token of [secret, arnShort]) {
+      expect(findHighEntropyFindings(token), token).not.toEqual([]);
+      const quoted = `"arn:aws:iam::123456789012:role/${token}"${token}`;
+      expect(findHighEntropyFindings(quoted), quoted).toEqual([
+        { start: quoted.length - token.length, end: quoted.length },
+      ]);
+      for (const separator of [",", ";"]) {
+        const text = `arn:aws:iam::123456789012:role/${token}${separator}${token}`;
+        expect(findHighEntropyFindings(text), text).toEqual([
+          { start: text.length - token.length, end: text.length },
+        ]);
+      }
+      for (const fake of [`arn:aws:x:eu:1:${token}`, `arn:azure:iam::123456789012:role/${token}`]) {
+        expect(findHighEntropyFindings(fake), fake).not.toEqual([]);
+      }
+      const text = `arn:aws:iam::123456789012:role/${token} ${token}`;
+      expect(findHighEntropyFindings(text), text).toEqual([
+        { start: text.length - token.length, end: text.length },
+      ]);
+    }
+  });
+
+  it("Keeps explicit credential detection active inside AWS ARNs", async () => {
+    const lint = createCompositeLinter(await createSecretlintConfig());
+    const fixture = RULE_FIXTURES.find((entry) => entry.rule === "basicauth");
+    const text = `arn:aws:s3:::${fixture.content}`;
+    const messages = await lint(text, { ext: fixture.ext });
+    expect(messages.some((message) => message.messageId === fixture.messageId), text).toBe(true);
+  });
+});
+
 describe("shannonEntropy", () => {
   it("is 0 for an empty string", () => {
     expect(shannonEntropy("")).toBe(0);

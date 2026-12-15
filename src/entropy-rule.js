@@ -15,6 +15,12 @@ const CANDIDATE_RUN_PATTERN = /[A-Za-z0-9+/=_-]+/g;
 // Quotes and brackets terminate spans, including Markdown backticks.
 // Commas and semicolons remain valid URL/path content.
 const URL_SPAN_PATTERN = /\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`()[\]{}<>]+/g;
+// AWS ARN: arn:<partition>:<service>:<region>:<account>:<resource>. The span
+// ends at the first character outside the resource charset, so a comma or
+// semicolon terminates it. Region and account may be empty (IAM, S3); a
+// present region and account must have their real shapes.
+const ARN_SPAN_PATTERN =
+  /\barn:aws(?:-[a-z]+)*:[a-z0-9-]+:(?:[a-z]{2}(?:-[a-z]+)+-[0-9])?:(?:[0-9]{12}|aws)?:[A-Za-z0-9/:_.+=@*-]+/g;
 const PATH_SPAN_PATTERN =
   /(?<![^\s"'`()[\]{}<>])(?:[A-Za-z_][A-Za-z0-9_]*=)?((?:[A-Za-z]:[\\/]|(?:\.\.?|~)[\\/]|\\\\|\/)[^\s"'`()[\]{}<>]*)/g;
 const VALUE_TOKEN_PATTERN = /[^\s"'`()[\]{}<>,;]+/g;
@@ -128,6 +134,18 @@ function mergeSpans(spans) {
 export function findUrlSpans(text) {
   const spans = [];
   for (const match of text.matchAll(URL_SPAN_PATTERN)) {
+    spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+/**
+ * Finds every AWS ARN span in `text`: the `arn:` prefix through the
+ * resource part, ending at the first character outside the resource charset.
+ */
+export function findArnSpans(text) {
+  const spans = [];
+  for (const match of text.matchAll(ARN_SPAN_PATTERN)) {
     spans.push({ start: match.index, end: match.index + match[0].length });
   }
   return spans;
@@ -397,8 +415,12 @@ export function hasLongClassRun(run) {
  */
 export function findHighEntropyFindings(text) {
   const jwtSpans = findJwtSpans(text);
-  const scoringExemptions = [...findUrlSpans(text), ...findPathSpans(text), ...findNumericSpans(text)]
-    .sort((a, b) => a.start - b.start);
+  const scoringExemptions = [
+    ...findUrlSpans(text),
+    ...findPathSpans(text),
+    ...findArnSpans(text),
+    ...findNumericSpans(text),
+  ].sort((a, b) => a.start - b.start);
   const findings = [];
 
   for (const span of jwtSpans) {
