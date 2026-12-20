@@ -200,7 +200,7 @@ async function redactContentPart(part, { scan, state, honorNoRedact = false, all
  * result object (`Tool.Result`'s fields are readonly). Tool errors use the
  * separate in-place walker to retain host class identity and prototype.
  */
-async function redactToolResult(result, { scan, log }) {
+async function redactToolResult(result, { scan, log, toolName }) {
   let working = result;
   let total = 0;
   const ruleIdSet = new Set();
@@ -251,9 +251,17 @@ async function redactToolResult(result, { scan, log }) {
   }
 
   if (working.metadata && typeof working.metadata === "object" && !Array.isArray(working.metadata)) {
-    const walked = await redactObjectStrings(working.metadata, (text) => scan(text), createScanState(log));
+    // Code Mode's `toolCalls` is a local display record of nested calls; the
+    // model never receives it, so masking it would only imply protection.
+    const skipDisplay = toolName === "execute" && Object.hasOwn(working.metadata, "toolCalls");
+    let scannable = working.metadata;
+    let displayRecord;
+    if (skipDisplay) {
+      ({ toolCalls: displayRecord, ...scannable } = working.metadata);
+    }
+    const walked = await redactObjectStrings(scannable, (text) => scan(text), createScanState(log));
     if (walked.redactionCount > 0) {
-      working = { ...working, metadata: walked.value };
+      working = { ...working, metadata: skipDisplay ? { ...walked.value, toolCalls: displayRecord } : walked.value };
       record(walked.redactionCount, walked.ruleIds);
     }
   }
@@ -394,7 +402,7 @@ export async function setup(ctx, overrides = {}) {
         }
         if (event.status !== "completed") return;
 
-        const { result, count } = await redactToolResult(event.result, { scan, log });
+        const { result, count } = await redactToolResult(event.result, { scan, log, toolName: event.tool });
         if (count === 0) return;
         event.result = result;
         audit("tool-result", count);
