@@ -17,9 +17,12 @@ import { xdgConfig } from "xdg-basedir";
 export const CONFIG_FILE_NAME = "redact.jsonc";
 
 /**
- * The only setting. Defaults to enabled (`false` = do not disable).
+ * `disableHighEntropy` defaults to enabled (`false` = do not disable).
+ * `allowToolInputs` lists `<tool>.<argument>` entries (`*` for any tool)
+ * whose top-level tool-call input fields are never scanned. It is
+ * user-level only: plugin options cannot set it.
  */
-export const DEFAULT_PLUGIN_CONFIG = Object.freeze({ disableHighEntropy: false });
+export const DEFAULT_PLUGIN_CONFIG = Object.freeze({ disableHighEntropy: false, allowToolInputs: Object.freeze([]) });
 
 const MAX_LOGGED_KEY_CHARS = 64;
 
@@ -30,7 +33,10 @@ function loggableKey(key) {
 
 const KEY_VALIDATORS = {
   disableHighEntropy: (value) => typeof value === "boolean",
+  allowToolInputs: (value) => Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.lastIndexOf(".") > 0 && !entry.endsWith(".")),
 };
+
+const USER_ONLY_KEYS = new Set(["allowToolInputs"]);
 
 /**
  * Resolves the absolute path to redact.jsonc under opencode's own config
@@ -126,6 +132,7 @@ export function applyPluginOptions(config, options, log = () => {}) {
   const result = { ...config };
   const sources = {};
   for (const key of Object.keys(DEFAULT_PLUGIN_CONFIG)) {
+    if (USER_ONLY_KEYS.has(key)) continue;
     sources[key] = config[key] === DEFAULT_PLUGIN_CONFIG[key] ? "default" : "user-config";
   }
 
@@ -142,6 +149,10 @@ export function applyPluginOptions(config, options, log = () => {}) {
       }
       if (!validate(options[key])) {
         log("warn", "plugin option has the wrong type; ignoring it", { key });
+        continue;
+      }
+      if (USER_ONLY_KEYS.has(key)) {
+        log("warn", "plugin option is only honoured in redact.jsonc; ignoring it", { key });
         continue;
       }
       if (options[key] === DEFAULT_PLUGIN_CONFIG[key]) {

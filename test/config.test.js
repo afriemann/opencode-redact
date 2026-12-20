@@ -118,7 +118,7 @@ describe("loadPluginConfig", () => {
     const configPath = tempConfigPath('{ "disableHighEntropy": true, "someUnknownKey": 123 }');
     const log = vi.fn();
     const result = await loadPluginConfig({ configPath, log });
-    expect(result).toEqual({ disableHighEntropy: true });
+    expect(result).toEqual({ disableHighEntropy: true, allowToolInputs: [] });
     expect(log).toHaveBeenCalledWith("warn", expect.any(String), { key: "someUnknownKey" });
   });
 
@@ -134,7 +134,7 @@ describe("loadPluginConfig", () => {
     const configPath = tempConfigPath('{ "disableHighEntropy": true }');
     const log = vi.fn();
     const result = await loadPluginConfig({ configPath, log });
-    expect(result).toEqual({ disableHighEntropy: true });
+    expect(result).toEqual({ disableHighEntropy: true, allowToolInputs: [] });
     expect(log).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith("info", expect.any(String));
   });
@@ -146,7 +146,7 @@ describe("loadPluginConfig", () => {
     }`);
     const log = vi.fn();
     const result = await loadPluginConfig({ configPath, log });
-    expect(result).toEqual({ disableHighEntropy: true });
+    expect(result).toEqual({ disableHighEntropy: true, allowToolInputs: [] });
   });
 
   it("never includes a configuration value in any log entry, only key names", async () => {
@@ -215,4 +215,32 @@ describe("applyPluginOptions", () => {
       expect(config).toEqual(DEFAULT_PLUGIN_CONFIG);
     },
   );
+});
+
+describe("allowToolInputs validation", () => {
+  it.each([
+    ["non-array", '"figma.fileKey"'],
+    ["entry without a dot", '["nodot"]'],
+    ["entry with leading dot", '[".x"]'],
+    ["entry with trailing dot", '["a."]'],
+    ["one bad entry in a mixed list", '["figma.fileKey", 3]'],
+  ])("falls back to an empty list and warns naming the key: %s", async (_n, value) => {
+    const configPath = tempConfigPath(`{ "allowToolInputs": ${value} }`);
+    const log = vi.fn();
+    const result = await loadPluginConfig({ configPath, log });
+    expect(result.allowToolInputs).toEqual([]);
+    expect(log).toHaveBeenCalledWith("warn", expect.any(String), { key: "allowToolInputs" });
+  });
+
+  it("keeps a valid list from the file", async () => {
+    const result = await loadPluginConfig({ configPath: tempConfigPath('{ "allowToolInputs": ["figma.fileKey"] }') });
+    expect(result.allowToolInputs).toEqual(["figma.fileKey"]);
+  });
+
+  it("ignores the key when supplied through plugin options", () => {
+    const log = vi.fn();
+    const { config } = applyPluginOptions({ disableHighEntropy: false, allowToolInputs: [] }, { allowToolInputs: ["figma.fileKey"] }, log);
+    expect(config.allowToolInputs).toEqual([]);
+    expect(log).toHaveBeenCalledWith("warn", expect.any(String), { key: "allowToolInputs" });
+  });
 });
