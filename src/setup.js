@@ -62,6 +62,49 @@ async function redactTextField(obj, key, { scan, honorNoRedact = false }) {
   return { part: { ...obj, [key]: scanned.text }, count: scanned.redactionCount, ruleIds: scanned.ruleIds };
 }
 
+const NO_ALLOWED_INPUTS = () => false;
+
+/**
+ * Builds `(tool, argument) => boolean` from `allowToolInputs` entries
+ * (`<tool>.<argument>`, split at the last dot; tool `*` matches any tool).
+ */
+function createAllowedInputs(entries) {
+  const exact = new Set();
+  const anyTool = new Set();
+  for (const entry of entries ?? []) {
+    const dot = entry.lastIndexOf(".");
+    const tool = entry.slice(0, dot);
+    const argument = entry.slice(dot + 1);
+    if (tool === "*") anyTool.add(argument);
+    else exact.add(`${tool}\0${argument}`);
+  }
+  if (exact.size === 0 && anyTool.size === 0) return NO_ALLOWED_INPUTS;
+  return (tool, argument) => anyTool.has(argument) || exact.has(`${tool}\0${argument}`);
+}
+
+/**
+ * Redacts a tool-call `input`, leaving top-level fields exempted by
+ * `allowedInputs` untouched; every other field is scanned as usual.
+ */
+async function redactToolCallInput(part, { scan, state, allowedInputs }) {
+  const input = part.input;
+  if (!input || typeof input !== "object" || Array.isArray(input) || typeof part.name !== "string") {
+    return redactObjectField(part, "input", { scan, state });
+  }
+  // Null-prototype so an own `__proto__` key stays an ordinary field.
+  const kept = Object.create(null);
+  const rest = Object.create(null);
+  for (const [key, value] of Object.entries(input)) {
+    (allowedInputs(part.name, key) ? kept : rest)[key] = value;
+  }
+  if (Object.keys(kept).length === 0) {
+    return redactObjectField(part, "input", { scan, state });
+  }
+  const redacted = await redactObjectField({ input: rest }, "input", { scan, state });
+  if (redacted.count === 0) return { part, ...NO_CHANGE };
+  return { part: { ...part, input: { ...input, ...redacted.part.input } }, count: redacted.count, ruleIds: redacted.ruleIds };
+}
+
 /** Deep-redacts an object or string field of a plain object, returning a new object only when changed. */
 async function redactObjectField(obj, key, { scan, state }) {
   const current = obj?.[key];
@@ -118,7 +161,7 @@ async function redactResultValue(result, { scan, state }) {
  * where it emitted a real value. Call identity, signature metadata and order
  * are retained.
  */
-async function redactContentPart(part, { scan, state, honorNoRedact = false }) {
+async function redactContentPart(part, { scan, state, honorNoRedact = false, allowedInputs = NO_ALLOWED_INPUTS }) {
   if (!part || typeof part !== "object") {
     return { part, ...NO_CHANGE };
   }
@@ -136,7 +179,7 @@ async function redactContentPart(part, { scan, state, honorNoRedact = false }) {
       if (typeof part.text !== "string") return { part, ...NO_CHANGE };
       return redactTextField(part, "text", { scan });
     case "tool-call":
-      return redactObjectField(part, "input", { scan, state });
+      return redactToolCallInput(part, { scan, state, allowedInputs });
     case "tool-result": {
       const redacted = await redactResultValue(part.result, { scan, state });
       if (redacted.count === 0) return { part, ...NO_CHANGE };
@@ -223,10 +266,10 @@ async function redactToolResult(result, { scan, log }) {
  * `redactContentPart` (copy-on-write; untouched parts keep their identity).
  * Returns the total replacement count.
  */
-async function redactContentArray(blocks, { scan, state, honorNoRedact = false }) {
+async function redactContentArray(blocks, { scan, state, honorNoRedact = false, allowedInputs }) {
   let total = 0;
   for (let i = 0; i < blocks.length; i += 1) {
-    const redacted = await redactContentPart(blocks[i], { scan, state, honorNoRedact });
+    const redacted = await redactContentPart(blocks[i], { scan, state, honorNoRedact, allowedInputs });
     if (redacted.count > 0) {
       blocks[i] = redacted.part;
       total += redacted.count;
@@ -241,11 +284,11 @@ async function redactContentArray(blocks, { scan, state, honorNoRedact = false }
  * invocation. User-role text alone honours fences; signed reasoning stays
  * untouched. Each container fails independently.
  */
-async function redactRequest(event, { scan, log, audit }) {
+async function redactRequest(event, { scan, log, audit, allowedInputs }) {
   const state = createScanState(log);
   try {
     if (Array.isArray(event.system) && event.system.length > 0) {
-      audit("system", await redactContentArray(event.system, { scan, state }));
+      audit("system", await redactContentArray(event.system, { scan, state, allowedInputs }));
     }
   } catch (err) {
     log("error", "system-prompt redaction failed", errorFields(err));
@@ -257,7 +300,7 @@ async function redactRequest(event, { scan, log, audit }) {
       if (!Array.isArray(message?.content) || message.content.length === 0) continue;
       // User role is the exemption boundary, not proof of human authorship:
       // a noredact fence in a user-role text block is exempt from rescan.
-      audit("message", await redactContentArray(message.content, { scan, state, honorNoRedact: message.role === "user" }));
+      audit("message", await redactContentArray(message.content, { scan, state, honorNoRedact: message.role === "user", allowedInputs }));
     } catch (err) {
       log("error", "message-content redaction failed", errorFields(err));
     }
@@ -285,6 +328,7 @@ export async function setup(ctx, overrides = {}) {
   // mistaken for the fail-loud rule-bundle failure.
   const fileConfig = await loadPlugConfig({ log });
   const { config: pluginConfig, sources } = applyPluginOptions(fileConfig, ctx.options, log);
+  const allowedInputs = createAllowedInputs(pluginConfig.allowToolInputs);
 
   let config;
   try {
@@ -330,7 +374,7 @@ export async function setup(ctx, overrides = {}) {
   const ownSessions = new Set();
   const redactOwnRequest = (event) => {
     if (typeof event?.sessionID === "string") ownSessions.add(event.sessionID);
-    return redactRequest(event, { scan: scanFor(event.sessionID), log, audit });
+    return redactRequest(event, { scan: scanFor(event.sessionID), log, audit, allowedInputs });
   };
   const isLocalCreation = (event) =>
     event.data?.location?.directory === ctx.location?.directory &&

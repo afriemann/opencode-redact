@@ -229,9 +229,9 @@ for the host contracts the plugin relies on.
 
 ## Configuration
 
-This plugin has exactly one setting: whether high-entropy detection is on.
-Everything else — which vendor rules run, thresholds, the allowlist — is fixed
-and not configurable.
+This plugin has two settings: whether high-entropy detection is on, and which
+tool-call arguments are never scanned. Everything else — which vendor rules
+run, thresholds, the built-in allowlist — is fixed and not configurable.
 
 Create `redact.jsonc` (JSON with comments; trailing commas are fine) in
 opencode's own configuration directory (`$XDG_CONFIG_HOME/opencode/redact.jsonc`,
@@ -240,9 +240,20 @@ i.e. `~/.config/opencode/redact.jsonc` by default):
 ```jsonc
 {
   // Turn off the high-entropy check; every other rule keeps running.
-  "disableHighEntropy": true
+  "disableHighEntropy": true,
+  // Top-level tool-call arguments to leave unscanned, as "<tool>.<argument>"
+  // ("*" as the tool matches any tool). Other arguments of the same call
+  // are still scanned.
+  "allowToolInputs": ["figma.fileKey", "*.sessionId"]
 }
 ```
+
+`allowToolInputs` applies only to tool-call inputs in requests to the model,
+not to tool results or prompts, and is read only from `redact.jsonc` (plugin
+options cannot set it). Listed values reach the LLM provider unredacted. The
+tool name is the one in the tool call; a call made through another tool (for
+example code passed to a generic `execute` tool) is matched against that outer
+tool, not the nested one.
 
 - The file is entirely optional — no file means every default applies
   (high-entropy detection **on**).
@@ -412,7 +423,7 @@ the shim in `.opencode/plugins/`) and restart opencode.
   message above the first prompt and is added again after each compaction. A
   session that existed before the plugin loaded gets it at its next
   compaction instead.
-- **Configuration is limited to one setting** (`disableHighEntropy` — see
+- **Configuration is limited to two settings** (`disableHighEntropy` and `allowToolInputs` — see
   "Configuration" above); no per-rule enable/disable beyond that, no custom
   allowlist, no threshold tuning.
 - **Hook ordering relative to other `tool.execute.after` plugins is
