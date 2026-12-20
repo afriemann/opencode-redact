@@ -357,8 +357,12 @@ the shim in `.opencode/plugins/`) and restart opencode.
   truncates very large tool output to a managed on-disk retention path
   *before* this hook runs; redacting the in-context string does not redact
   that spill file.
-- **`output.attachments` is not scanned.** Tool-result `metadata` is scanned;
-  `attachments` carries references/URLs,
+- **`output.attachments` is not scanned.** Tool-result `metadata` is scanned,
+  except `metadata.toolCalls` of the `execute` tool: that is a local display
+  record of nested calls (also duplicated in the structured `output.toolCalls`,
+  which is likewise not scanned) the model never receives, so masking it would only
+  suggest protection that does not exist (the same text sits in the stored
+  `code` argument). `attachments` carries references/URLs,
   not inline text, so it is left untouched by the redactor.
 - **Provider-signed reasoning is not redacted.** In the V2 session hooks, a
   `reasoning` part is left completely untouched — its text and its
